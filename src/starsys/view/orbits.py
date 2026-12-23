@@ -153,6 +153,39 @@ class OrbitView(QWidget):
             return self.scale
         return self.scale / (math.log(10) * (self.r0 + r))
 
+    def _body_sizes(self, screen):
+        """Fit visible discs into projected separations without moving orbit centres."""
+        minimum, gap = 4.0, 2.0
+        sizes = {}
+        for name in screen:
+            b = self.m.bodies[name]
+            star = b.cat == "star"
+            sizes[name] = max(minimum, display_px(b.radius_earth, star) * self.size_factor
+                              * (0.2 if star else 0.4))
+
+        # Check both stars of a circumbinary planet, even when its parent is
+        # a barycentre. Process moons after planets so unresolved families stay together.
+        stars = [s.name for s in self.m.stars]
+        for category in ("planet", "moon"):
+            for name, q in screen.items():
+                b = self.m.bodies[name]
+                if b.cat != category:
+                    continue
+                hosts = stars if category == "planet" else [b.parent]
+                distances = [(host, math.dist(q, screen[host])) for host in hosts]
+                if any(host not in sizes or d < minimum + gap for host, d in distances):
+                    del sizes[name]
+                    continue
+                for host, d in distances:
+                    available = 2 * (d - gap)
+                    total = sizes[host] + sizes[name]
+                    if total > available:
+                        # Scale the excess above the minimum, preserving both click targets.
+                        factor = (available - 2 * minimum) / (total - 2 * minimum)
+                        for body in (host, name):
+                            sizes[body] = minimum + (sizes[body] - minimum) * factor
+        return sizes
+
     # --- painting -----------------------------------------------------------------------
     def paintEvent(self, _ev):
         p = QPainter(self)
@@ -184,7 +217,8 @@ class OrbitView(QWidget):
                     pts = self.to_screen(c + r * np.stack([np.cos(th), np.sin(th)], 1))
                     path.addPolygon(QPolygonF([QPointF(*q) for q in pts]))
                 p.fillPath(path, QBrush(col))
-        # orbits
+        # Only visible moons should affect the size of their parent.
+        visible_moons = set()
         for name in m.order:
             b = m.bodies[name]
             if b.cat == "moon" and not self.show_moons:
@@ -197,6 +231,7 @@ class OrbitView(QWidget):
                 rpar = float(np.hypot(*(par - self.centre)))
                 if o[0] * self.px_per_au_at(rpar) < 6:
                     continue
+                visible_moons.add(name)
             pts = self.refined(lambda E: md.orbit_path(m, name, pos, E))
             if pts is None:
                 continue
@@ -216,29 +251,29 @@ class OrbitView(QWidget):
             p.setPen(QPen(ORBIT_STAR, 1))
             p.drawLine(QPointF(q[0] - 3, q[1] - 3), QPointF(q[0] + 3, q[1] + 3))
             p.drawLine(QPointF(q[0] - 3, q[1] + 3), QPointF(q[0] + 3, q[1] - 3))
-        # bodies (stars last so they stay visible over close-in planets? no: stars first)
-        order = sorted(m.order, key=lambda n: {"star": 0, "barycentre": 1, "planet": 2, "moon": 3}[m.bodies[n].cat])
+        layers = {"star": 0, "barycentre": 1, "planet": 2, "moon": 3}
+        order = sorted((n for n in m.order if m.bodies[n].cat != "moon" or n in visible_moons),
+                       key=lambda n: layers[m.bodies[n].cat])
+        screen = dict(zip(order, self.to_screen([pos[n] for n in order])))
+        sizes = self._body_sizes(screen)
+        unresolved = []
         labels: list[tuple[float, float]] = []
         for name in order:
             b = m.bodies[name]
             if b.cat == "barycentre":
-                q = self.to_screen(np.array(pos[name]))[0]
+                q = screen[name]
                 p.setPen(QPen(ORBIT_STAR, 1))
                 p.drawLine(QPointF(q[0] - 4, q[1]), QPointF(q[0] + 4, q[1]))
                 p.drawLine(QPointF(q[0], q[1] - 4), QPointF(q[0], q[1] + 4))
                 continue
-            if b.cat == "moon":
-                if not self.show_moons:
-                    continue
-                par = np.array(pos[b.parent])
-                rpar = float(np.hypot(*(par - self.centre)))
-                if b.orbit[0] * self.px_per_au_at(rpar) < 6:
-                    continue
-            q = self.to_screen(np.array(pos[name]))[0]
+            q = screen[name]
             if not (-200 < q[0] < self.width() + 200 and -200 < q[1] < self.height() + 200):
                 continue
-            size = display_px(b.radius_earth, b.cat == "star") * self.size_factor * (0.2 if b.cat == "star" else 0.4)
-            size = max(size, 4.0)
+            if name not in sizes:
+                if b.cat == "planet" or name == self.selected:
+                    unresolved.append(name)
+                continue
+            size = sizes[name]
             rp = int(size / 0.72) if b.cat == "star" else int(size)
             pm = pixmap(b, max(rp, 4), self.devicePixelRatioF())
             p.drawPixmap(QRectF(q[0] - rp / 2, q[1] - rp / 2, rp, rp), pm, QRectF(pm.rect()))
@@ -254,6 +289,11 @@ class OrbitView(QWidget):
                     p.drawText(QPointF(lx, ly), b.short or name)
                     labels.append((lx, ly))
             self._hit.append((q[0], q[1], size / 2 + 4, name))
+        if unresolved:
+            label = self.selected if self.selected in unresolved else unresolved[0]
+            extra = f" and {len(unresolved) - 1} more" if len(unresolved) > 1 else ""
+            p.setPen(QPen(SUBTEXT, 1))
+            p.drawText(QPointF(12, self.height() - 38), f"Zoom in to resolve {label}{extra}")
         self._draw_scale_bar(p)
         p.end()
 
