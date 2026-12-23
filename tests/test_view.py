@@ -254,6 +254,41 @@ def test_solar_system_is_real():
     assert passes(b, 0, {"multiple": True}) and b.json_obj()["systems"][0]["system_id"] == "R:Sun"
 
 
+def test_orbit_discs_fit_close_planets_without_moving_them():
+    from PySide6.QtWidgets import QApplication
+    from starsys import realstars
+    from starsys.view.orbits import OrbitView
+
+    app = QApplication.instance() or QApplication([])
+    m = md.build(realstars.real_system("Sun").system_dict(0))
+    v = OrbitView()
+    v.resize(800, 600)
+    v.set_system(m)
+    v.size_factor = 2
+    v.show()
+    app.processEvents()
+    pos = md.positions(m, 0)
+    for log in (False, True):
+        v.log = log
+        v.r0 = 0.1
+        v.scale = 1
+        unit = np.linalg.norm(np.diff(v.to_screen([pos["Sun"], pos["Mercury"]]), axis=0))
+        for separation in (3, 6.5, 15, 100):
+            v.scale = separation / unit
+            v.update()
+            v.grab()
+            hits = {name: (x, y, r - 4) for x, y, r, name in v._hit}
+            if separation < 6:
+                assert "Mercury" not in hits and "Sun" in hits
+                continue
+            x, y, radius = hits["Mercury"]
+            assert np.allclose([x, y], v.to_screen(pos["Mercury"])[0])
+            assert radius + hits["Sun"][2] + 2 <= separation + 1e-8
+            if separation == 100:
+                assert hits["Sun"][2] == 36
+    v.close()
+
+
 def test_orbit_view_keeps_bodies_on_their_drawn_orbits_at_any_zoom():
     from PySide6.QtWidgets import QApplication
 
