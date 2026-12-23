@@ -280,7 +280,12 @@ def procedural_kept(key, tier: int = 0) -> np.ndarray:
     """Indices of the procedural systems of a cell (default: a 10-pc sector) that are shown
     (not in the catalogues)."""
     sec = gx.cell(tier, *key)
-    return np.flatnonzero(~in_catalogue(sec))
+    keep = ~in_catalogue(sec)
+    if tier == 0 and len(sec):
+        # Keep legacy sector indices addressable, but show giants only in their own tiers.
+        first = np.searchsorted(sec.components["system"], np.arange(len(sec)))
+        keep &= ~gx.giant_mask(sec.systems["primary_initial_mass"], sec.components["phase"][first])
+    return np.flatnonzero(keep)
 
 
 REAL_SEED = 20261016

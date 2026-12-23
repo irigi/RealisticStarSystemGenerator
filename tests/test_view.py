@@ -184,6 +184,10 @@ def test_star_map_shows_a_budget_of_stars_at_every_zoom():
         shown = int(w.real_vis.sum() + w.proc_vis.sum())
         # (fewer where the faint tiers have faded and the bright ones are sparse)
         assert 0.4 * star_budget(d) <= shown <= 1.02 * star_budget(d), (d, shown)  # limit eased to within 0.02 mag
+        if d > 10000:
+            bulge = (w.proc["pop"] == "bulge") & (w.proc["tier"] == 4)
+            assert (w.proc_vis & bulge).sum() > 0.05 * star_budget(d)
+            assert (w.proc_vis & (w.proc["tier"] == 3)).sum() > 0.5 * star_budget(d)
         if d > 1000:  # no faint tier is shown once the view has outgrown it
             assert not (w.proc_vis & (w.proc["tier"] == 0)).any()
     w.close()
@@ -278,3 +282,38 @@ def test_orbit_view_keeps_bodies_on_their_drawn_orbits_at_any_zoom():
                 t = np.clip(((q - a) * ab).sum(1) / np.maximum((ab * ab).sum(1), 1e-12), 0, 1)
                 d = np.hypot(*(a + t[:, None] * ab - q).T).min()
                 assert d < 0.5, (s.name, log, zoom, d)
+
+
+def test_bulge_detail_and_resolved_stars():
+    from PySide6.QtWidgets import QApplication
+    from starsys import galaxy as gx
+    from starsys.view.starmap import StarMapWindow
+    app = QApplication.instance() or QApplication([])
+    w = StarMapWindow(cloud_n=1000)
+    centre = np.array([gx.R0_PC, 0., 0.])
+    near = w.wanted_cells(centre, 8.)
+    assert 0 < sum(t == 0 for t, _ in near) < 40
+    assert {t for t, _ in near}.issuperset(gx.GIANT_SHARES)
+    assert not any(t == 0 for t, _ in w.wanted_cells(centre, 40.))
+    halo = np.array([gx.R0_PC, 0., 12000.])
+    assert (4, gx.cell_of(4, halo)) in w.wanted_cells(halo, 40.)
+    key = gx.cell_of(4, centre)
+    w.loaded = {(4, key): w._cell_points(4, key)}
+    w._rebuild_proc()
+    for distance in (2000., 40000.):
+        w.fly(centre, distance, 40)
+        w.wanted_cells(centre, distance)
+        w._mlim = None
+        w._restyle()
+        assert (w.proc_vis & (w.proc["pop"] == "bulge")).any()
+    i = np.flatnonzero(w.proc_vis & (w.proc["pop"] == "bulge"))[0]
+    sid = w.proc["sid"][i]
+    w.select_proc(i)
+    w.loaded.clear()
+    w._rebuild_proc()
+    assert w._sel_name() == sid
+    opened = []
+    w._open_walk = opened.append
+    w.open_system()
+    assert opened[0].sid(0) == sid
+    w.close()

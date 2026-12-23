@@ -247,7 +247,10 @@ and returns a `Systems` bundle of the four tables; conditioned systems convert w
   [Fe/H]) by component and radius, young stars confined to the arms. Brightness tiers: systems
   whose primary is a living star of 1.5-3, 3-8 and >= 8 Msun are drawn in 80, 160 and 1280-pc
   cells of their own (the >= 8 Msun ones, ~2e5, for the whole galaxy), so the bright stars seen
-  from afar are the ones found on arrival.
+  from afar are the ones found on arrival. Evolved primaries of 0.7 to below 1.5 solar
+  masses occupy four additional tiers. The map scales loading radii with local density and
+  adjusts displayed giant brightness for the sampling fraction. See
+  [resolved bulge validation](docs/validation/bulge.md).
 - **Real stars** (`starsys.realstars`): the 20-pc census and the Hipparcos Survey are placed as
   they are; a procedural system is removed exactly when those catalogues would contain it
   (their selection functions), so the generated stars fill only what the catalogues miss.
