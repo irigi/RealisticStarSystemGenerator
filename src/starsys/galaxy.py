@@ -24,7 +24,9 @@ ones, and they must be the *same* stars when one flies there. So systems whose p
 a living star of 1.5 Msun or more (A, B, O stars and their giants; ~1 % of systems) are not
 drawn in the 10-pc sectors but in larger cells of their own (:data:`TIERS`): 1.5-3 Msun in
 80-pc cells, 3-8 Msun in 160-pc cells, >= 8 Msun in 1280-pc cells (~2e5 in the whole
-galaxy, all of which a full-galaxy view can load). The 10-pc sectors hold everything else
+galaxy, all of which a full-galaxy view can load). Low-mass giants are split across tiers 4-7.
+The 10-pc sectors retain legacy rows for stable IDs, with giants filtered out by
+``realstars.procedural_kept``. The sector draws use
 (``draw_systems(exclude_alive_above=1.5)``) at the correspondingly reduced density. Large
 cells place their stars on an 8^3 sub-grid of densities (the disc scale height is smaller
 than a 1280-pc cell). IDs: ``G<ix>.<iy>.<iz>-<j>`` (sectors) and ``G<t>:<ix>.<iy>.<iz>-<j>``
@@ -78,7 +80,8 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from . import ids
-from .stars.population import PopulationModel, default_model, draw_systems
+from .stars import mist
+from .stars.population import _sample_binned, census_imf, PopulationModel, default_model, draw_systems
 
 GALAXY_SEED = 20261015
 SECTOR_PC = 10.0
@@ -101,6 +104,12 @@ THIN_MIN_AGE = 0.001  # Gyr
 
 # brightness tiers: tier -> (initial-mass range of a living primary in Msun, cell size in pc)
 TIERS = {1: (1.5, 3.0, 80.0), 2: (3.0, 8.0, 160.0), 3: (8.0, math.inf, 1280.0)}
+MASS_TIERS = tuple(TIERS)
+# Independent Poisson splits of the same giant population, from distant to local.
+# Their union has unit weight. Each individual star has just one address.
+GIANT_SHARES = {4: 1/8192, 5: 31/8192, 6: 480/8192, 7: 15/16}
+for _tier, _size in zip(GIANT_SHARES, (1280., 320., 80., 30.)):
+    TIERS[_tier] = (0.7, 1.5, _size)
 TIER_MIN_MASS = 1.5
 TIER_SUB = 8          # sub-grid per cell axis for the stars' positions
 _TIER_KEY = 1_000_000  # seed namespace of the tier cells
@@ -386,6 +395,11 @@ def _concat(tables: list[dict], offsets: list[int] | None = None, key="system") 
     return out
 
 
+@lru_cache(maxsize=1)
+def _empty_tables():
+    return _take(*draw_systems(1, seed=1), np.zeros(0, int))
+
+
 @lru_cache(maxsize=4096)
 def sector(ix: int, iy: int, iz: int, procedural_only: bool = False) -> Sector:
     """The (procedural) stars of sector (ix, iy, iz), always the same."""
@@ -398,7 +412,7 @@ def sector(ix: int, iy: int, iz: int, procedural_only: bool = False) -> Sector:
     sys_t, comp_t, xyz, pop = [], [], [], []
     n_off = 0
     for k, comp in enumerate(COMPONENTS):
-        lam = float(d[comp][0]) * vol * (1.0 - sum(tier_fraction(t, comp) for t in TIERS))
+        lam = float(d[comp][0]) * vol * (1.0 - sum(tier_fraction(t, comp) for t in MASS_TIERS))
         n = int(rng.poisson(lam))
         if n == 0:
             continue
@@ -430,8 +444,7 @@ def sector(ix: int, iy: int, iz: int, procedural_only: bool = False) -> Sector:
         pop += [comp] * m
         n_off += m
     if not sys_t:
-        empty = draw_systems(1, seed=1)
-        s, c = _take(*empty, np.zeros(0, int))
+        s, c = _empty_tables()
         return Sector((ix, iy, iz), s, c, np.zeros((0, 3)), np.array([], dtype=object))
     return Sector((ix, iy, iz), _concat(sys_t), _concat(comp_t), np.concatenate(xyz), np.array(pop, dtype=object))
 
@@ -456,6 +469,51 @@ def _append_young(s, c, s2, c2, rows):
     return _concat([s, a]), _concat([c, b])
 
 
+def giant_mask(mass, phase):
+    """Low-mass RGB, core-helium-burning and AGB primaries in the MIST grid."""
+    return (mass >= 0.7) & (mass < TIER_MIN_MASS) & (phase >= 2) & (phase <= 5)
+
+
+def _giant_candidates(model, rng, n):
+    # Sample the original IMF restricted only in mass. Conditioning on survival
+    # at a reference metallicity would bias the turnoff of old populations.
+    lo, hi, _, weights = model._alive_bins(0.7, TIER_MIN_MASS)
+    mass = _sample_binned(rng, lo, hi, weights, n)
+    age, feh = model.ages_and_feh(rng, n)
+    state = mist.evolve(mass, np.log10(age * 1e9), feh)
+    return (mass, age, feh), giant_mask(mass, state["phase"])
+
+
+@lru_cache(maxsize=None)
+def giant_stats(comp):
+    """Fraction of all primaries and acceptance within the candidate mass range."""
+    model = population(comp, R0_PC)
+    _, _, rho = census_imf()
+    total = (rho if model.primary_weights is None else rho * model.primary_weights).sum()
+    fraction = model._alive_bins(0.7, TIER_MIN_MASS)[3].sum() / total
+    _, mask = _giant_candidates(model, np.random.default_rng(719), 100_000)
+    return float(fraction * mask.mean()), float(mask.mean())
+
+
+def _draw_giants(model, comp, n, seed):
+    rng = np.random.default_rng(seed)
+    acceptance = giant_stats(comp)[1]
+    chunks = []
+    remaining = n
+    for _ in range(100):
+        if not remaining:
+            break
+        count = min(100_000, max(128, int(1.1 * remaining / acceptance)))
+        values, mask = _giant_candidates(model, rng, count)
+        rows = np.flatnonzero(mask)[:remaining]
+        chunks.append(tuple(v[rows] for v in values))
+        remaining -= len(rows)
+    if remaining:
+        raise RuntimeError(f"Unable to sample {n} evolved primaries for {comp}")
+    primaries = tuple(np.concatenate(v) for v in zip(*chunks))
+    return draw_systems(n, seed=rng, model=model, primaries=primaries)
+
+
 def cell_size(tier: int) -> float:
     return SECTOR_PC if tier == 0 else TIERS[tier][2]
 
@@ -463,6 +521,8 @@ def cell_size(tier: int) -> float:
 @lru_cache(maxsize=None)
 def tier_fraction(tier: int, comp: str) -> float:
     """Fraction of a component's systems that belong to brightness tier ``tier``."""
+    if tier in GIANT_SHARES:
+        return giant_stats(comp)[0] * GIANT_SHARES[tier]
     lo, hi, _ = TIERS[tier]
     return population(comp, R0_PC).alive_fraction(lo, hi)
 
@@ -494,14 +554,17 @@ def cell(tier: int, ix: int, iy: int, iz: int) -> Sector:
         f = tier_fraction(tier, comp)
         if f <= 0:
             continue
-        boost = YOUNG_BOOST_MAX if comp == "thin" else 1.0  # thinned below
+        boost = YOUNG_BOOST_MAX if comp == "thin" and tier in MASS_TIERS else 1.0  # thinned below
         counts = rng.poisson(d[comp] * f * sub**3 * boost)
         n = int(counts.sum())
         if n == 0:
             continue
         xyz = centres[np.repeat(np.arange(len(centres)), counts)] + (rng.random((n, 3)) - 0.5) * sub
-        s, c = draw_systems(n, seed=ids.mix(seed, k), model=population(comp, R), alive_range=(lo_m, hi_m))
-        if comp == "thin":
+        if tier in GIANT_SHARES:
+            s, c = _draw_giants(population(comp, R), comp, n, ids.mix(seed, k))
+        else:
+            s, c = draw_systems(n, seed=ids.mix(seed, k), model=population(comp, R), alive_range=(lo_m, hi_m))
+        if boost > 1:
             # young stars follow the arms (as in the sectors), old ones do not
             p_young = np.minimum((0.1 + arm_strength(xyz)) / (0.1 + _s_sun()), YOUNG_BOOST_MAX)
             keep = rng.random(n) < np.where(s["age_gyr"] < YOUNG_AGE_GYR, p_young, 1.0) / boost
@@ -516,8 +579,7 @@ def cell(tier: int, ix: int, iy: int, iz: int) -> Sector:
         xyz_t.append(xyz)
         pop += [comp] * m
     if not sys_t:
-        empty = draw_systems(1, seed=1)
-        s, c = _take(*empty, np.zeros(0, int))
+        s, c = _empty_tables()
         return Sector((ix, iy, iz), s, c, np.zeros((0, 3)), np.array([], dtype=object), tier=tier)
     return Sector((ix, iy, iz), _concat(sys_t), _concat(comp_t), np.concatenate(xyz_t), np.array(pop, dtype=object),
                   tier=tier)

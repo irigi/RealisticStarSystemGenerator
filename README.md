@@ -56,6 +56,9 @@ blended in:
   only fill in what the catalogues miss.
 - **Bright stars:** they are generated in large cells of their own, so the O and B stars that
   trace the spiral arms from 40 kpc away are the same stars you find when you fly there.
+- **Old populations:** the bulge, thick disc and halo contain selectable red giants,
+  core-helium-burning stars and AGB stars. Distant views show a representative sample.
+  Zoom in to reveal more neighbours, or search for `G4:6.0.0-2371` to visit a 9.7-billion-year-old bulge system.
 
 | The solar neighbourhood | 1 kpc around the Sun | The whole Galaxy |
 |---|---|---|
@@ -197,7 +200,7 @@ extrapolated is flagged on the planet.
 ## Tests
 
 ```bash
-pytest -q    # 114 tests; the viewer tests need PySide6 (run headless with QT_QPA_PLATFORM=offscreen)
+pytest -q    # the viewer tests need PySide6 (run headless with QT_QPA_PLATFORM=offscreen)
 ```
 
 ## Status
@@ -215,5 +218,4 @@ Phase 7, learned components, is to be added where profiling shows it pays off.
 
 Known gaps and planned work are listed in [docs/NEXT_STEPS.md](docs/NEXT_STEPS.md), e.g.:
 - measured orbits of real binaries such as Sirius A–B;
-- red giants of low-mass stars at kpc scales on the map;
 - real surface maps for Solar System bodies.

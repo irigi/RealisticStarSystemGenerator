@@ -5,7 +5,8 @@ Layers (heliocentric Galactic coordinates in parsecs, see :mod:`starsys.galaxy`)
 * the real stars (:mod:`starsys.realstars`: 20-pc census + Hipparcos Survey);
 * the procedural systems, minus those the catalogues already hold, from the galaxy's
   brightness tiers: the 10-pc sectors (all faint stars) near the view centre, the A/F-star
-  and B-star cells out to a few hundred pc, and the O/B stars (>= 8 Msun) of the whole galaxy;
+  and B-star cells out to a few hundred pc, and O/B stars and evolved low-mass stars
+  out to the whole galaxy;
 * the unresolved light of the rest (old disc, bulge, halo) as a faint point cloud sampled
   from the density model, which brightens smoothly as the camera moves out.
 
@@ -15,7 +16,7 @@ graded in size and brightness relative to the faintest shown, so the field stays
 full at every zoom. A tier is shown only while its cells cover the view (it fades out as a
 whole when the view grows past them, never at a radius); real stars follow the tier of their
 absolute magnitude. Zooming out, the faint stars give way to ever brighter ones until only
-the O and B stars of the spiral arms are left, against the glow of the old stars.
+O/B stars and a sparse sample of giants remain against the unresolved glow.
 
 Mouse: left-drag rotates, right- or middle-drag moves the map, wheel zooms, click selects,
 double-click centres on a star or on the place under the cursor.
@@ -44,9 +45,22 @@ _T = np.geomspace(1500, 40000, 200)
 _RGB = np.array([star_rgb(t) for t in _T])
 
 STAR_BUDGET = 6000      # stars shown in a local view; up to 5x more for the whole galaxy
-# largest radius (pc) to which each tier's cells are loaded around the view centre (tier 3:
+# largest radius (pc) to which each tier's cells are loaded around the view centre (tiers 3 and 4:
 # the whole galaxy)
-TIER_RADIUS = {0: 45.0, 1: 250.0, 2: 700.0, 3: math.inf}
+TIER_RADIUS = {0: 45.0, 1: 250.0, 2: 700.0, 3: math.inf,
+               4: math.inf, 5: 1200., 6: 300., 7: 110.}
+
+
+def local_radii(centre):
+    """Keep the expected number of nearby systems bounded in the dense bar."""
+    density = float(gx.total_density(np.asarray(centre)[None, :])[0])
+    scale = (gx.LOCAL_DENSITY / max(density, gx.LOCAL_DENSITY)) ** (1 / 3)
+    radii = TIER_RADIUS.copy()
+    for tier in (0, 5, 6, 7):
+        radii[tier] *= scale
+    return radii
+
+
 # a real star's tier (as the procedural ones: living primaries of 1.5-3, 3-8, >= 8 Msun):
 # main-sequence-like stars by Teff (F0 ~ 1.5, B9 ~ 3, B2 ~ 8 Msun; Pecaut & Mamajek 2013),
 # supergiants (class I) by absolute V, cool giants as tier 1 (mostly 1-3 Msun)
@@ -66,9 +80,9 @@ def mag_size(abs_v: np.ndarray) -> np.ndarray:
     return np.clip(7.5 - 0.42 * np.nan_to_num(abs_v, nan=10.0), 1.5, 14.0).astype(np.float32)
 
 
-def tier_weight(tier, view_dist: float) -> np.ndarray:
+def tier_weight(tier, view_dist: float, radii=TIER_RADIUS) -> np.ndarray:
     """1 while a tier's cells cover the view, fading to 0 as the view outgrows them."""
-    r = np.array([TIER_RADIUS[t] for t in range(4)])[np.asarray(tier, int)]
+    r = np.array([radii[t] for t in range(len(radii))])[np.asarray(tier, int)]
     with np.errstate(invalid="ignore"):
         return np.where(np.isinf(r), 1.0, np.clip((r - 0.6 * view_dist) / (0.3 * view_dist), 0.0, 1.0))
 
@@ -92,7 +106,7 @@ def star_budget(view_dist: float) -> int:
     return int(STAR_BUDGET * np.clip((view_dist / 3000.0) ** 0.7, 1.0, 5.0))
 
 
-def effective_mag(abs_v, xyz, eye, view_dist, centre, tier=None):
+def effective_mag(abs_v, xyz, eye, view_dist, centre, tier=None, radii=TIER_RADIUS):
     """Apparent V from the camera plus the penalties (mag) for lying outside the region looked
     at and for belonging to a tier that is fading out (inf: not shown)."""
     d = np.maximum(np.linalg.norm(xyz - eye, axis=1), 0.05)
@@ -100,7 +114,7 @@ def effective_mag(abs_v, xyz, eye, view_dist, centre, tier=None):
     rc = np.linalg.norm(xyz - centre, axis=1)
     m = m + np.clip((rc / view_dist - 0.5) * 6.0, 0.0, None) ** 1.5
     if tier is not None:
-        w = tier_weight(tier, view_dist)
+        w = tier_weight(tier, view_dist, radii)
         m = np.where(w > 0, m + 1.5 * (1 - w), np.inf)
     return m
 
@@ -331,6 +345,8 @@ class StarMapWindow(QMainWindow):
         white = np.array([0.92, 0.88, 0.8], np.float32)
         col[:, :3] = np.where((comp == 0)[:, None], white, warm)
         col[:, 3] = np.where(comp == 2, 0.045, np.where(comp == 0, 0.11, 0.07))
+        self.cloud_component = comp
+        self.cloud_counts = np.bincount(comp, minlength=len(gx.COMPONENTS))
         self.cloud_col = col
         self.cloud = gl.GLScatterPlotItem(pos=self.cloud_xyz, color=col, size=2.0, pxMode=True)
         self.cloud.setGLOptions("additive")
@@ -360,10 +376,12 @@ class StarMapWindow(QMainWindow):
         self.view.addItem(self.real_item)
 
         # procedural systems: cells of the brightness tiers, loaded around the view centre
-        # (tier 3, the O/B stars, for the whole galaxy)
+        # (tiers 3 and 4 for the whole galaxy)
         self.loaded: dict[tuple, dict | None] = {}
         self.queue: list[tuple] = []
-        self.tier3 = [(3, k) for k in gx.cells_within(3, (gx.R0_PC, 0, 0), 16000) if abs(k[2]) <= 2]
+        self.radii = TIER_RADIUS.copy()
+        self.global_keys = [k for k in gx.cells_within(3, (gx.R0_PC, 0, 0), 16000) if abs(k[2]) <= 2]
+        self.global_key_set = set(self.global_keys)
         self.proc_item = gl.GLScatterPlotItem(pos=np.zeros((1, 3), np.float32), size=0.0, pxMode=True)
         self.proc_item.setGLOptions("additive")
         self.view.addItem(self.proc_item)
@@ -495,19 +513,21 @@ class StarMapWindow(QMainWindow):
 
     # --- level of detail ---------------------------------------------------------------------
     def wanted_cells(self, centre, d) -> list[tuple]:
-        """(tier, cell) keys to load for a view: tiers 0-2 within their radius while they are
-        shown, nearest first; then the whole galaxy's tier-3 cells."""
+        """Load nearby detailed cells first, then interleave both galaxy-wide tiers."""
+        self.radii = local_radii(centre)
         out = []
-        for t in (0, 1, 2):
-            if tier_weight(t, d) > 0 or (t == 0 and d < 80):
-                r = min(TIER_RADIUS[t], d)
-                ks = gx.cells_within(t, centre, r)
-                size = gx.cell_size(t)
-                dist = [np.linalg.norm((np.array(k) + 0.5) * size - centre) for k in ks]
-                out += [(t, ks[i]) for i in np.argsort(dist)]
-        size = gx.cell_size(3)
-        dist = [np.linalg.norm((np.array(k) + 0.5) * size - centre) for _, k in self.tier3]
-        return out + [self.tier3[i] for i in np.argsort(dist)]
+        for t in (0, 7, 6, 5, 1, 2):
+            if tier_weight(t, d, self.radii) > 0:
+                keys = gx.cells_within(t, centre, min(self.radii[t], d))
+                dist = np.linalg.norm((np.asarray(keys) + 0.5) * gx.cell_size(t) - centre, axis=1)
+                out.extend((t, keys[i]) for i in np.argsort(dist))
+        # The overview covers the disc. A close view in the outer halo must
+        # also include the distant-tier stars belonging to its own neighbourhood.
+        nearby = gx.cells_within(4, centre, min(d, gx.cell_size(4)))
+        out.extend((4, key) for key in nearby if key not in self.global_key_set)
+        dist = np.linalg.norm((np.asarray(self.global_keys) + 0.5) * gx.cell_size(3) - centre, axis=1)
+        out.extend((t, self.global_keys[i]) for i in np.argsort(dist) for t in (4, 3))
+        return out
 
     def _tick(self):
         c, d = self._centre(), self.view.opts["distance"]
@@ -520,7 +540,6 @@ class StarMapWindow(QMainWindow):
                 del self.loaded[k]
                 self._dirty = True
             self.queue = [k for k in want if k not in self.loaded]
-            self._update_cloud_alpha(d)
             if self._dirty:
                 self._rebuild_proc()
             self._restyle()
@@ -581,7 +600,13 @@ class StarMapWindow(QMainWindow):
         rather than pop when cells load or tiers fade."""
         eye, d, c = self._eye(), self.view.opts["distance"], self._centre()
         self._m_real = effective_mag(self.real_absv, self.real_xyz, eye, d, c, self.real_tier)
-        self._m_proc = effective_mag(self.proc["absv"], self.proc["xyz"], eye, d, c, self.proc["tier"])
+        self._m_proc = effective_mag(self.proc["absv"], self.proc["xyz"], eye, d, c, self.proc["tier"], self.radii)
+        # As layers fade, the remaining giants represent the light of a larger
+        # sample. Compress the flux correction so the sparse giant sample
+        # leaves room for the O/B stars tracing the arms (validation/bulge.md).
+        fraction = sum(share * float(tier_weight(t, d, self.radii))
+                       for t, share in gx.GIANT_SHARES.items())
+        self._m_proc[self.proc["tier"] >= 4] += 2.5 * 0.65 * math.log10(fraction)
         self._mlim_target = magnitude_limit(np.concatenate([self._m_real, self._m_proc]), d)
         if self._mlim is None:
             self._mlim = self._mlim_target
@@ -593,12 +618,14 @@ class StarMapWindow(QMainWindow):
         self.real_vis = size > 0
         self.real_item.setData(color=col, size=size)
         if len(self._m_proc):
-            size, col = appearance(self._m_proc, self._mlim, self.proc_col, d, tier_weight(self.proc["tier"], d))
+            size, col = appearance(self._m_proc, self._mlim, self.proc_col, d, tier_weight(self.proc["tier"], d, self.radii))
             self.proc_vis = size > 0
             self.proc_item.setData(pos=self.proc["xyz"], color=col, size=size)
         else:
             self.proc_vis = np.zeros(0, bool)
             self.proc_item.setData(pos=np.zeros((1, 3), np.float32), size=0.0)
+
+        self._update_cloud_alpha(d)
 
     def _ease_limit(self) -> bool:
         """Move the magnitude limit a step towards its target; True if it moved."""
@@ -612,14 +639,22 @@ class StarMapWindow(QMainWindow):
     def _update_cloud_alpha(self, d):
         """The unresolved light brightens smoothly as the view widens (no switch-over)."""
         a = float(np.clip((math.log10(max(d, 1)) - 2.5) / 1.6, 0.0, 1.0)) ** 1.5
-        col = self.cloud_col.copy()
-        col[:, 3] *= a
-        self.cloud.setData(color=col, size=1.5 + 0.5 * a)
-        self.cloud.setVisible(a > 0.005)
         arm_a = 0.22 * float(np.clip((math.log10(max(d, 1)) - 3.3) / 0.7, 0.0, 1.0))
         for it in self.arm_items:
             it.setData(color=(0.3, 0.45, 0.8, arm_a))
             it.setVisible(arm_a > 0.005)
+        if a == 0:
+            self.cloud.setVisible(False)
+            return
+        col = self.cloud_col.copy()
+        # Subtract resolved point opacity per population. This is a display
+        # budget, not bolometric flux: the GL sprites use additive blending.
+        visible = self.proc["pop"][self.proc_vis & (self.proc["tier"] >= 4)]
+        counts = self.cloud_counts
+        resolved = np.array([np.count_nonzero(visible == name) for name in gx.COMPONENTS])
+        col[:, 3] *= (a * counts / np.maximum(1, counts + resolved))[self.cloud_component]
+        self.cloud.setData(color=col, size=1.5 + 0.5 * a)
+        self.cloud.setVisible(a > 0.005)
 
     def _update_labels(self):
         c, d = self._centre(), self.view.opts["distance"]
@@ -673,7 +708,7 @@ class StarMapWindow(QMainWindow):
         kind, i, _ = self.selection
         if kind == "id":
             return i
-        return str(self.real["name"].iloc[i]) if kind == "real" else self.proc["sid"][i]
+        return str(self.real["name"].iloc[i])
 
     # --- selection ----------------------------------------------------------------------
     def pick(self, x, y):
@@ -727,7 +762,8 @@ class StarMapWindow(QMainWindow):
     def select_proc(self, i):
         p = self.proc
         xyz = p["xyz"][i]
-        self.selection = ("proc", i, xyz)
+        # Cell eviction reorders the procedural table while the selection persists.
+        self.selection = ("id", p["sid"][i], xyz.copy())
         self._mark(xyz)
         d = float(np.linalg.norm(xyz))
         rows = [("ID", p["sid"][i]), ("Primary", p["spt"][i]), ("Stars", str(int(p["n"][i]))),
@@ -773,9 +809,6 @@ class StarMapWindow(QMainWindow):
         if self.selection is None:
             return
         kind, i, xyz = self.selection
-        if kind == "proc":
-            self._open_walk(GalaxyWalkSource(self.proc["sid"][i]))
-            return
         if kind == "id":
             self._open_walk(GalaxyWalkSource(i))
             return

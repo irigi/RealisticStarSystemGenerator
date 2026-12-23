@@ -337,12 +337,15 @@ def _stabilise(model, rng, m1, sys_idx, mi, period, a_au, ecc, mass_in):
             period[k][bad] = YEAR_DAYS * np.sqrt(a_au[k][bad] ** 3 / mtot[bad])
 
 
-def draw_systems(n, seed=None, model: PopulationModel | None = None, alive_range=None, exclude_alive_above=None):
+def draw_systems(n, seed=None, model: PopulationModel | None = None, alive_range=None, exclude_alive_above=None,
+                 primaries=None):
     """Draw ``n`` stellar systems.
 
     ``alive_range=(m_lo, m_hi)``: only systems whose primary has an initial mass in that range
     and is still a star today; ``exclude_alive_above=m``: no system whose primary is a living
     star of initial mass >= m (the complement). Default: all systems.
+
+    ``primaries`` supplies preselected (initial mass, age, metallicity) arrays.
 
     Returns ``(systems, components)`` as dicts of arrays. Components carry
     ``system`` (index), ``role`` (0 primary, k companion), the evolved properties
@@ -355,7 +358,9 @@ def draw_systems(n, seed=None, model: PopulationModel | None = None, alive_range
     """
     model = model or default_model()
     rng = np.random.default_rng(seed)
-    if alive_range is not None:
+    if primaries is not None:
+        m1, age, feh = primaries
+    elif alive_range is not None:
         m1, age, feh = model.draw_alive_primaries(rng, n, *alive_range)
     else:
         m1 = model.draw_primaries(rng, n)

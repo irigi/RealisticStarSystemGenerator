@@ -30,20 +30,9 @@ not kept as open tasks.
    seed, Next/Previous as a random walk through the galaxy, mouse re-centring, artwork at the
    zoom's resolution, and brightness tiers so that the map keeps the same density of stars
    from 50 pc to the whole galaxy without a switch to a separate cloud.
-6. **Resolved bulge (and old populations)** — planned (user request 2026-10-16, not started).
-   The bulge is only the point cloud of unresolved light today: its stars are ~10 Gyr old, so
-   none falls into the brightness tiers (living primaries >= 1.5 Msun), and its 10-pc sectors
-   (~5600 systems each at the centre) load only within 45 pc of the view centre. Zooming in
-   should show real, clickable systems drawn the same way as everywhere else. Sketch:
-   - a brightness tier of evolved low-mass stars (red giants, red clump, AGB of old primaries
-     < 1.5 Msun; also covers the K-giant proposal below), with cells large enough to reach
-     the bulge from a far view, so the bulge, halo and old disc become stars at kpc scales;
-   - a level of detail for the dense tier-0 sectors near the centre (load fewer, nearer
-     sectors there; cache), so that zooming into the bulge ends in its full population;
-   - the cloud's share of each component reduced by what the tiers now draw, so the glow
-     does not double-count, and the cloud fades as the stars take over (no seam);
-   - check: star counts per tier against `tier_totals()`, bulge luminosity function / red
-     clump against the density model, load time at the Galactic centre.
+6. **Resolved bulge and old populations** — implemented. Tiers 4–7 contain low-mass
+   evolved primaries. Dense regions use smaller loading radii. See the
+   [population checks and limitations](validation/bulge.md).
 
 ## Next (proposals)
 
@@ -55,13 +44,9 @@ not kept as open tasks.
   (needs a download and its selection function), extinction maps instead of the uniform
   0.7 mag/kpc, the disc's warp and flare; the thin disc's total mass comes out ~35 % low
   against BHG16 with the census normalisation (see NIGHT_PLAN D7).
-- Galaxy map: red giants of low-mass stars (the K giants that fill the real naked-eye sky)
-  are only in the 10-pc sectors; a tier of evolved low-mass stars would show them at kpc
-  scales. The whole galaxy's O/B stars take ~8 s to load (progressively); a disk cache would
-  make that instant.
-- Performance: sector generation is ~1.5 ms per 10-pc sector near the Sun but ~5600 systems
-  per sector at the Galactic centre; the map never loads such sectors today (it only loads
-  within 45 pc of the view centre), but browsing the bulge would need a coarser level of detail.
+- Galaxy map: cache distant cells on disk and profile progressive loading in dense views.
+  Compare the simulated bulge luminosity function with a survey after applying its selection
+  function and extinction. Review the visual brightness compensation on a GPU.
 
 Phase 7 (learned emulators): not needed so far. Conditioning takes 5–35 s per star, almost all
 of it in drawing prior systems; the importance sampling itself reaches ESS 200 even for

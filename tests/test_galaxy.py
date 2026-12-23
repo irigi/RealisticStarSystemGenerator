@@ -67,7 +67,7 @@ def test_brightness_tiers():
     sys1 = g.system(sid, moons=False)
     assert 3.0 <= sys1.systems["primary_initial_mass"][0] < 8.0 and sys1.components["kind"][0] == "star"
     # no living massive primary in the old bulge and halo
-    assert all(g.tier_fraction(t, c) == 0 for t in g.TIERS for c in ("thick", "bulge", "halo"))
+    assert all(g.tier_fraction(t, c) == 0 for t in g.MASS_TIERS for c in ("thick", "bulge", "halo"))
     # tier-1 density near the Sun: the thin-disc fraction of the local density (young stars
     # follow the arms, so allow for the local arm factor)
     r, n = 150.0, 0
@@ -78,3 +78,41 @@ def test_brightness_tiers():
     assert n == pytest.approx(expected, rel=0.15)
     # every system belongs to exactly one tier: the galaxy totals are unchanged
     assert sum(g.tier_totals().values()) == pytest.approx(sum(g.galaxy_totals().values()))
+
+
+def test_giant_population_and_stable_addresses():
+    from starsys import realstars as rs
+    assert sum(g.GIANT_SHARES.values()) == 1
+    for comp in g.COMPONENTS:
+        assert 0 < sum(g.tier_fraction(t, comp) for t in g.GIANT_SHARES) < 0.02
+    centre = [g.R0_PC, 0, 0]
+    for tier in g.GIANT_SHARES:
+        key = g.cell_of(tier, centre)
+        sec = g.cell(tier, *key)
+        primary = sec.components["role"] == 0
+        phase = sec.components["phase"][primary]
+        assert g.giant_mask(sec.systems["primary_initial_mass"], phase).all()
+        bulge = sec.population == "bulge"
+        # Integrate at twice the generation grid resolution and allow Poisson scatter.
+        u = (np.arange(16) + 0.5) / 16
+        size = g.cell_size(tier)
+        xyz = (np.stack(np.meshgrid(u, u, u), -1).reshape(-1, 3) + key) * size
+        expected = g.densities(xyz)["bulge"].mean() * size**3 * g.tier_fraction(tier, "bulge")
+        assert expected > 500
+        assert abs(bulge.sum() - expected) < 5 * np.sqrt(expected)
+        assert np.median(sec.systems["age_gyr"][bulge]) > 8
+        # The old population includes the red clump as well as RGB stars.
+        assert 0.02 < (phase[bulge] == 3).mean() < 0.2
+        lum = sec.components["luminosity"][primary][bulge]
+        assert 1 < np.median(lum) < 10 and np.percentile(lum, 95) > 20
+        j = int(rs.procedural_kept(key, tier)[0])
+        sid = sec.sid(j)
+        g.cell.cache_clear()
+        assert g.parse(sid) == (tier, key, j)
+        assert np.array_equal(g.cell(tier, *key).xyz, sec.xyz)
+        assert g.system(sid, moons=False).components["phase"][0] == phase[j]
+    key = g.sector_of(centre)
+    sec = g.sector(*key)
+    giants = g.giant_mask(sec.systems["primary_initial_mass"],
+                          sec.components["phase"][sec.components["role"] == 0])
+    assert giants.any() and not giants[rs.procedural_kept(key)].any()
